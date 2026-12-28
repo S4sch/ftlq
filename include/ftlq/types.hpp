@@ -144,6 +144,7 @@ struct Options {
     double adp_budget = 0.25; // fraction of tiles allowed to dynamically escalate to full 32-bit BFP-32
     double adp_thresh = 0.45; // dynamic-range escalation threshold (rms / max_abs < thresh)
     bool rho01 = false;       // compute zero-copy 2-qubit reduced density matrix rho(0,1) on final pass!
+    bool numa_split = false;  // dual-socket top-qubit NUMA sharding (Node 0 = q_{n-1}=0, Node 1 = q_{n-1}=1, 128T!)
 };
 
 } // namespace qsim

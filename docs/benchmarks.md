@@ -12,6 +12,8 @@ All benchmarks below were executed on **Socket 1 alone** (`CPUs 32-63, 96-127`, 
 |---|---:|---:|---:|---|
 | `H^1000 + T^800` | `3.062e-14` *(drift)* | **`0.000e+00`** | `< 0.1 ms` | `p1_exact = 0`, `k_shift = 0` |
 | 10q Clifford+T+CCX interference | ref (`8.47e-17` diff) | **`0.000e+00`** | `0.55 ms` | `(11 + 2*sqrt(2)) / 2^4` |
+| 16q 100%-dense Clifford+T (`65,536` amps) | ref (`2.08e-17` diff) | **`0.000e+00`** | **`2.40 ms`** *(AVX-512 dense)* | `9 / 2^4` |
+| 20q 100%-dense Clifford+T (`1,048,576` amps) | ref | **`0.000e+00`** | **`34.96 ms`** *(AVX-512 dense)* | `9 / 2^4` |
 | 40q GHZ + Toffoli + T (16 TiB dense) | *OOM* | **`0.000e+00`** | **`0.007 ms`** | `1 / 2^1`, `exact_unitary = true` |
 
 ## 3. Dense & AOT-Specialized Statevector Speed (Socket 1 Alone, 64 Threads)
@@ -23,8 +25,11 @@ All benchmarks below were executed on **Socket 1 alone** (`CPUs 32-63, 96-127`, 
 | **32q Dense Driven Spin Bath** | `49.60 s` | `--bfp24` AOT warm (`0.113 s` compile) | **`7.458 s`** (**6.65× faster**) | `24.5 GiB` | **`1.56e-10`** `P1` err |
 | **32q Dense Driven Spin Bath** | `49.60 s` | `--bfp32` | **`7.837 s`** (**6.33× faster**) | `32.5 GiB` | **`1.23e-13`** `P1` err |
 | **32q Dense Driven Spin Bath** | `49.60 s` | `fp64` | **`9.064 s`** (**5.47× faster**) | `64.0 GiB` | exact `fp64` |
+| **32q Dense Driven Spin Bath** | `49.60 s` | `--bfp32` (`--numa-split`, 128T warm) | **`4.022 s`** (**12.3× faster!**) | `32.5 GiB` | **`1.23e-13`** `P1` err |
+| **32q Dense Driven Spin Bath** | `49.60 s` | `--bfp24` (`--numa-split`, 128T warm) | **`4.050 s`** (**12.2× faster!**) | `24.5 GiB` | **`1.56e-10`** `P1` err |
 | **32q Emitter (`--check`)** *(exact sparse)* | `28.60 s` | `fp64` sparse | **`0.0113 s`** (**2,535× faster**) | `< 0.1 GiB` | **`0.000e+00`** |
 | **35q Dense Driven Spin Bath** *(34.36B amps)* | *OOM* | `--bfp16` (live, 1 socket!) | **`35.02 s`** | `132 GiB` | `norm = 1.0000015` |
+| **36q Dense Driven Spin Bath** *(68.7B amps!)* | *OOM (1 TiB)* | `--bfp16 --numa-split` (live, 128T!) | **`72.80 s`** *(`8.2 s` warm pass!)* | `264 GiB` | `norm = 1.0000021` |
 
 ## 4. Open-Source Framework Bug & Accuracy Verification (`tests/verify_all.py`)
 - **Qiskit Aer PR #718 (zero-copy `rho(0,1)`):** `max |rho_ftlq - rho_aer| = 8.88e-16` (`fp64`), `3.00e-12` (`bfp32`), `9.70e-10` (`bfp24`) with **zero second statevector copy**.

@@ -55,14 +55,16 @@ int simulate(const Circuit& c, const Options& opt) {
     std::vector<int> obs_dim(static_cast<size_t>(nobs), 2);
     for (const Op& o : ops) if (o.k == Kind::OBS) obs_dim[static_cast<size_t>(o.obs_id)] = o.obs_n == 1 ? 2 : 4;
 
-    std::vector<int> cpus = affinity_cpus();
+    const bool do_numa = opt.numa_split && n >= 16 && !opt.check_emitter;
+    std::vector<int> cpus = do_numa ? dual_socket_cpus() : affinity_cpus();
     int T = opt.threads > 0 ? opt.threads : int(cpus.size());
+    if (do_numa && T > 1) T &= ~1; // keep balanced halves across Socket 0 & Socket 1
     if (T < 1) T = 1;
     constexpr u64 CHUNKS = 1024;
     const size_t bufN = size_t(1) << K;
     const size_t buf_bytes = (bufN * sizeof(R) + 63) / 64 * 64;
 
-    const bool use_sparse = opt.sparse && pinit.is_sparse;
+    const bool use_sparse = opt.sparse && pinit.is_sparse && !do_numa;
     if (!use_sparse) {
         double obs_bytes = 0;
         for (int d : obs_dim) obs_bytes += double(CHUNKS) * 2.0 * d * d * sizeof(double);
@@ -77,9 +79,17 @@ int simulate(const Circuit& c, const Options& opt) {
         }
     }
 
-    size_t page_bytes = 0, mapped_bytes = 0;
-    bool used_hugetlb = false;
-    R* g = static_cast<R*>(alloc_state(bytes, page_bytes, used_hugetlb, mapped_bytes));
+    size_t page_bytes = 0, mapped_bytes = 0, page_b1 = 0, map_b1 = 0;
+    bool used_hugetlb = false, htlb1 = false;
+    R* g = nullptr;
+    R* g1 = nullptr;
+    const u64 half_N = N >> 1;
+    if (do_numa) {
+        g  = static_cast<R*>(alloc_state_numa(bytes >> 1, 0, page_bytes, used_hugetlb, mapped_bytes));
+        g1 = static_cast<R*>(alloc_state_numa(bytes >> 1, 1, page_b1, htlb1, map_b1));
+    } else {
+        g  = static_cast<R*>(alloc_state(bytes, page_bytes, used_hugetlb, mapped_bytes));
+    }
     Pool pool(T, cpus, opt.pin);
 
     const u64 nvecs_total = N >> LW;
@@ -139,7 +149,7 @@ int simulate(const Circuit& c, const Options& opt) {
         const bool is_first = (pi == 0);
         const bool is_last = (pi + 1 == passes.size());
         const bool skip_scatter = is_last && !need_state_after;
-        const bool do_stream = opt.stream && !is_first;
+        const bool do_stream = (opt.stream && !is_first) || (is_first && !sparse_active);
         const double tp = now_s();
         const int m = int(p.local.size());
         const size_t M = size_t(1) << m;
@@ -300,19 +310,40 @@ int simulate(const Circuit& c, const Options& opt) {
                             for (int q : p0_ext) base_amp *= pinit.amp[static_cast<size_t>(q)][(base >> q) & 1ULL];
                             vk_materialize<R>(re, im, M, linit_re, linit_im, base_amp);
                         } else {
-                            for (size_t u = 0; u < runs; ++u)
-                                aosoa_gather_run(g, base + p.runoff[u], RL, re + (u << p.r0), im + (u << p.r0));
+                            for (size_t u = 0; u < runs; ++u) {
+                                const u64 off = base + p.runoff[u];
+                                if (do_numa) {
+                                    const R* src = (off >= half_N) ? g1 : g;
+                                    aosoa_gather_run(src, off & (half_N - 1), RL, re + (u << p.r0), im + (u << p.r0));
+                                } else {
+                                    aosoa_gather_run(g, off, RL, re + (u << p.r0), im + (u << p.r0));
+                                }
+                            }
                         }
                         ++local_touched;
                         run_block_ops(re, im, base, ch);
                         if (is_last) reduce_block_q0<R>(re, im, M, fin_ch);
                         if (!skip_scatter) {
                             if (do_stream) {
-                                for (size_t u = 0; u < runs; ++u)
-                                    aosoa_scatter_run<R, true>(g, base + p.runoff[u], RL, re + (u << p.r0), im + (u << p.r0));
+                                for (size_t u = 0; u < runs; ++u) {
+                                    const u64 off = base + p.runoff[u];
+                                    if (do_numa) {
+                                        R* dst = (off >= half_N) ? g1 : g;
+                                        aosoa_scatter_run<R, true>(dst, off & (half_N - 1), RL, re + (u << p.r0), im + (u << p.r0));
+                                    } else {
+                                        aosoa_scatter_run<R, true>(g, off, RL, re + (u << p.r0), im + (u << p.r0));
+                                    }
+                                }
                             } else {
-                                for (size_t u = 0; u < runs; ++u)
-                                    aosoa_scatter_run<R, false>(g, base + p.runoff[u], RL, re + (u << p.r0), im + (u << p.r0));
+                                for (size_t u = 0; u < runs; ++u) {
+                                    const u64 off = base + p.runoff[u];
+                                    if (do_numa) {
+                                        R* dst = (off >= half_N) ? g1 : g;
+                                        aosoa_scatter_run<R, false>(dst, off & (half_N - 1), RL, re + (u << p.r0), im + (u << p.r0));
+                                    } else {
+                                        aosoa_scatter_run<R, false>(g, off, RL, re + (u << p.r0), im + (u << p.r0));
+                                    }
+                                }
                             }
                         }
                     }
@@ -405,8 +436,11 @@ int simulate(const Circuit& c, const Options& opt) {
         for (u64 i = 0; i < N; i += B) {
             const size_t cnt = size_t(std::min<u64>(B, N - i));
             for (size_t k = 0; k < cnt; k += W) {
-                const u64 v = (i + k) >> LW;
-                const R* src = g + (v << (LW + 1));
+                const u64 idx = i + k;
+                const R* base_ptr = (do_numa && idx >= half_N) ? g1 : g;
+                const u64 loc = do_numa ? (idx & (half_N - 1)) : idx;
+                const u64 v = loc >> LW;
+                const R* src = base_ptr + (v << (LW + 1));
                 for (int l = 0; l < W; ++l) {
                     stage[2 * (k + size_t(l))] = src[l];
                     stage[2 * (k + size_t(l)) + 1] = src[W + l];
@@ -422,9 +456,9 @@ int simulate(const Circuit& c, const Options& opt) {
     for (const Op& o : ops) if (o.k != Kind::OBS) ++nfused;
     for (const Gate& gg : c.gates) if (gg.nq) ++ngates;
     struct rusage ru; getrusage(RUSAGE_SELF, &ru);
-    std::printf("{\"n\":%d,\"precision\":\"%s\",\"compiler\":\"%s\",\"threads\":%d,\"gates\":%zu,\"fused_ops\":%zu,\"passes\":%zu,"
+    std::printf("{\"n\":%d,\"precision\":\"%s\",\"compiler\":\"%s\",\"threads\":%d,\"numa_split\":%s,\"gates\":%zu,\"fused_ops\":%zu,\"passes\":%zu,"
                 "\"block_qubits\":%d,\"sparse_end\":%s,\"hugetlb\":%s,\"page_kb\":%zu,",
-                n, sizeof(R) == 8 ? "double" : "single", QSIM_COMPILER, T, ngates, nfused, passes.size(), K,
+                n, sizeof(R) == 8 ? "double" : "single", QSIM_COMPILER, T, do_numa ? "true" : "false", ngates, nfused, passes.size(), K,
                 sparse_active ? "true" : "false", used_hugetlb ? "true" : "false", page_bytes / 1024);
     std::printf("\"seconds_alloc\":%.6f,\"seconds_init\":%.6f,\"seconds_apply\":%.6f,\"seconds_final\":%.6f,\"seconds_total\":%.6f,",
                 t_alloc - t0, t_init - t_alloc, t_apply - t_init, t_final - t_apply, t_end - t0);
@@ -441,6 +475,7 @@ int simulate(const Circuit& c, const Options& opt) {
     std::free(linit_re); std::free(linit_im);
     for (int t = 0; t < T; ++t) { std::free(bre[static_cast<size_t>(t)]); std::free(bim[static_cast<size_t>(t)]); }
     munmap(g, mapped_bytes);
+    if (g1) munmap(g1, map_b1);
     const double tol = sizeof(R) == 8 ? 1e-10 : 1e-4;
     if (!(std::fabs(norm - 1.0) < tol)) { std::fprintf(stderr, "qsim: FAILED norm %.17g\n", norm); return 4; }
     if (check_err >= 0 && !(check_err < (sizeof(R) == 8 ? 1e-12 : 1e-5))) {

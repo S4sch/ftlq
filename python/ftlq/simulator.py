@@ -82,6 +82,7 @@ class Simulator:
         circuit_or_qasm: Union[Circuit, str],
         *,
         rho01: bool = False,
+        numa_split: bool = False,
         dump_statevector: bool = False,
         repeats: int = 1,
         adp_budget: Optional[float] = None,
@@ -118,7 +119,7 @@ class Simulator:
                 subcmd = "exact" if backend == "exact" else ("specialize" if self.aot else "run")
 
             cmd: List[str] = []
-            if self.socket1 and os.path.exists(DEFAULT_QRUN):
+            if self.socket1 and not numa_split and os.path.exists(DEFAULT_QRUN):
                 cmd.append(DEFAULT_QRUN)
             cmd.extend([self.ftlq_bin, subcmd, in_path])
 
@@ -145,6 +146,8 @@ class Simulator:
                 cmd.extend(["--threads", str(self.threads)])
             if rho01:
                 cmd.append("--rho01")
+            if numa_split:
+                cmd.append("--numa-split")
             if repeats > 1:
                 cmd.extend(["--repeats", str(repeats)])
             if adp_budget is not None:

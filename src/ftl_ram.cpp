@@ -410,8 +410,10 @@ static int simulate_bfp_impl(const Circuit& c, const Options& opt, StorageMode m
     std::vector<int> obs_dim(static_cast<size_t>(nobs), 2);
     for (const Op& o : ops) if (o.k == Kind::OBS) obs_dim[static_cast<size_t>(o.obs_id)] = o.obs_n == 1 ? 2 : 4;
 
-    std::vector<int> cpus = affinity_cpus();
+    const bool do_numa = opt.numa_split && n >= 16;
+    std::vector<int> cpus = do_numa ? dual_socket_cpus() : affinity_cpus();
     int T = opt.threads > 0 ? opt.threads : int(cpus.size());
+    if (do_numa && T > 1) T &= ~1;
     if (T < 1) T = 1;
     constexpr u64 CHUNKS = 1024;
     const size_t bufN = size_t(1) << K;
@@ -430,9 +432,24 @@ static int simulate_bfp_impl(const Circuit& c, const Options& opt, StorageMode m
     }
 
     size_t page_b1 = 0, map_b1 = 0, page_b2 = 0, map_b2 = 0;
-    bool htlb1 = false, htlb2 = false;
-    void* g_raw = alloc_state(data_bytes, page_b1, htlb1, map_b1);
-    double* g_scales = static_cast<double*>(alloc_state(scale_bytes, page_b2, htlb2, map_b2));
+    size_t page_b1_hi = 0, map_b1_hi = 0, page_b2_hi = 0, map_b2_hi = 0;
+    bool htlb1 = false, htlb2 = false, htlb1_hi = false, htlb2_hi = false;
+    void* g_raw = nullptr;
+    void* g_raw1 = nullptr;
+    double* g_scales = nullptr;
+    double* g_scales1 = nullptr;
+    const u64 half_N = N >> 1;
+    if (do_numa) {
+        const size_t half_data = size_t(half_N) * BYTES_PER_AMP + 64;
+        const size_t half_scale = size_t(ntiles >> 1) * sizeof(double);
+        g_raw     = alloc_state_numa(half_data,  0, page_b1,    htlb1,    map_b1);
+        g_scales  = static_cast<double*>(alloc_state_numa(half_scale, 0, page_b2,    htlb2,    map_b2));
+        g_raw1    = alloc_state_numa(half_data,  1, page_b1_hi, htlb1_hi, map_b1_hi);
+        g_scales1 = static_cast<double*>(alloc_state_numa(half_scale, 1, page_b2_hi, htlb2_hi, map_b2_hi));
+    } else {
+        g_raw    = alloc_state(data_bytes,  page_b1, htlb1, map_b1);
+        g_scales = static_cast<double*>(alloc_state(scale_bytes, page_b2, htlb2, map_b2));
+    }
     Pool pool(T, cpus, opt.pin);
 
     const Pass& p0 = passes[0];
@@ -508,12 +525,17 @@ static int simulate_bfp_impl(const Circuit& c, const Options& opt, StorageMode m
                             vk_materialize<R>(re, im, M, linit_re, linit_im, ba);
                         } else {
                             for (size_t u = 0; u < runs; ++u) {
+                                const u64 off = base + p.runoff[u];
+                                const bool hi = do_numa && (off >= half_N);
+                                const void* rp = hi ? g_raw1 : g_raw;
+                                const double* sp = hi ? g_scales1 : g_scales;
+                                const u64 lo = do_numa ? (off & (half_N - 1)) : off;
                                 if constexpr (MODE == 2)
-                                    bfp32_gather_run(static_cast<const int32_t*>(g_raw), g_scales, base + p.runoff[u], RL, re + (u << p.r0), im + (u << p.r0));
+                                    bfp32_gather_run(static_cast<const int32_t*>(rp), sp, lo, RL, re + (u << p.r0), im + (u << p.r0));
                                 else if constexpr (MODE == 3)
-                                    bfp24_gather_run(static_cast<const uint8_t*>(g_raw), g_scales, base + p.runoff[u], RL, re + (u << p.r0), im + (u << p.r0));
+                                    bfp24_gather_run(static_cast<const uint8_t*>(rp), sp, lo, RL, re + (u << p.r0), im + (u << p.r0));
                                 else
-                                    bfp16_gather_run_f(static_cast<const int16_t*>(g_raw), g_scales, base + p.runoff[u], RL, re + (u << p.r0), im + (u << p.r0));
+                                    bfp16_gather_run_f(static_cast<const int16_t*>(rp), sp, lo, RL, re + (u << p.r0), im + (u << p.r0));
                             }
                         }
 
@@ -522,12 +544,17 @@ static int simulate_bfp_impl(const Circuit& c, const Options& opt, StorageMode m
                         if (is_last) reduce_block_q0<R>(re, im, M, fin_ch);
                         if (!skip_scatter) {
                             for (size_t u = 0; u < runs; ++u) {
+                                const u64 off = base + p.runoff[u];
+                                const bool hi = do_numa && (off >= half_N);
+                                void* rp = hi ? g_raw1 : g_raw;
+                                double* sp = hi ? g_scales1 : g_scales;
+                                const u64 lo = do_numa ? (off & (half_N - 1)) : off;
                                 if constexpr (MODE == 2)
-                                    bfp32_scatter_run(static_cast<int32_t*>(g_raw), g_scales, base + p.runoff[u], RL, re + (u << p.r0), im + (u << p.r0), use_nt);
+                                    bfp32_scatter_run(static_cast<int32_t*>(rp), sp, lo, RL, re + (u << p.r0), im + (u << p.r0), use_nt);
                                 else if constexpr (MODE == 3)
-                                    bfp24_scatter_run(static_cast<uint8_t*>(g_raw), g_scales, base + p.runoff[u], RL, re + (u << p.r0), im + (u << p.r0));
+                                    bfp24_scatter_run(static_cast<uint8_t*>(rp), sp, lo, RL, re + (u << p.r0), im + (u << p.r0));
                                 else
-                                    bfp16_scatter_run_f(static_cast<int16_t*>(g_raw), g_scales, base + p.runoff[u], RL, re + (u << p.r0), im + (u << p.r0), use_nt);
+                                    bfp16_scatter_run_f(static_cast<int16_t*>(rp), sp, lo, RL, re + (u << p.r0), im + (u << p.r0), use_nt);
                             }
                         }
                     }
@@ -568,17 +595,21 @@ static int simulate_bfp_impl(const Circuit& c, const Options& opt, StorageMode m
             std::vector<double> stage(2 * B);
             for (u64 i = 0; i < N; i += B) {
                 const size_t cnt = size_t(std::min<u64>(B, N - i));
-                if constexpr (MODE == 2) bfp32_gather_run(static_cast<const int32_t*>(g_raw), g_scales, i, cnt, tmp_re.data(), tmp_im.data());
-                else if constexpr (MODE == 3) bfp24_gather_run(static_cast<const uint8_t*>(g_raw), g_scales, i, cnt, tmp_re.data(), tmp_im.data());
-                else bfp16_gather_run_f(static_cast<const int16_t*>(g_raw), g_scales, i, cnt, tmp_re.data(), tmp_im.data());
+                const bool hi = do_numa && (i >= half_N);
+                const void* rp = hi ? g_raw1 : g_raw;
+                const double* sp = hi ? g_scales1 : g_scales;
+                const u64 lo = do_numa ? (i & (half_N - 1)) : i;
+                if constexpr (MODE == 2) bfp32_gather_run(static_cast<const int32_t*>(rp), sp, lo, cnt, tmp_re.data(), tmp_im.data());
+                else if constexpr (MODE == 3) bfp24_gather_run(static_cast<const uint8_t*>(rp), sp, lo, cnt, tmp_re.data(), tmp_im.data());
+                else bfp16_gather_run_f(static_cast<const int16_t*>(rp), sp, lo, cnt, tmp_re.data(), tmp_im.data());
                 for (size_t k = 0; k < cnt; ++k) { stage[2 * k] = double(tmp_re[k]); stage[2 * k + 1] = double(tmp_im[k]); }
                 if (std::fwrite(stage.data(), sizeof(double), 2 * cnt, f) != 2 * cnt) die("short dump write");
             }
             std::fclose(f);
         }
 
-        std::printf("{\"run\":%d,\"warm\":%s,\"n\":%d,\"storage\":\"%s\",\"compute\":\"%s\",\"compiler\":\"%s\",\"threads\":%d,\"passes\":%zu,\"block_qubits\":%d,\"hugetlb\":%s,\"state_gib\":%.3f,\"seconds_run\":%.6f,\"seconds_total\":%.6f,\"norm\":%.17g,\"p1_emitter\":%.17g,\"s_emitter_bits\":%.17g,\"pass_seconds\":[",
-                    rep + 1, rep > 0 ? "true" : "false", n, storage_mode_name(mode), (sizeof(R) == 8 ? "fp64" : "fp32"), QSIM_COMPILER, T, passes.size(), K,
+        std::printf("{\"run\":%d,\"warm\":%s,\"n\":%d,\"storage\":\"%s\",\"compute\":\"%s\",\"compiler\":\"%s\",\"threads\":%d,\"numa_split\":%s,\"passes\":%zu,\"block_qubits\":%d,\"hugetlb\":%s,\"state_gib\":%.3f,\"seconds_run\":%.6f,\"seconds_total\":%.6f,\"norm\":%.17g,\"p1_emitter\":%.17g,\"s_emitter_bits\":%.17g,\"pass_seconds\":[",
+                    rep + 1, rep > 0 ? "true" : "false", n, storage_mode_name(mode), (sizeof(R) == 8 ? "fp64" : "fp32"), QSIM_COMPILER, T, do_numa ? "true" : "false", passes.size(), K,
                     htlb1 ? "true" : "false", gib, tr1 - tr0, now_s() - t0, norm, rho_e[6], entropy_bits(rho_e, 2));
         for (size_t k = 0; k < pass_s.size(); ++k) std::printf("%s%.4f", k ? "," : "", pass_s[k]);
         std::printf("]}\n");
@@ -589,6 +620,8 @@ static int simulate_bfp_impl(const Circuit& c, const Options& opt, StorageMode m
     for (int t = 0; t < T; ++t) { std::free(bre[static_cast<size_t>(t)]); std::free(bim[static_cast<size_t>(t)]); }
     munmap(g_raw, map_b1);
     munmap(g_scales, map_b2);
+    if (g_raw1) munmap(g_raw1, map_b1_hi);
+    if (g_scales1) munmap(g_scales1, map_b2_hi);
     const double tol = (MODE == 2) ? 1e-6 : (MODE == 3) ? 1e-4 : 5e-3;
     if (!(std::fabs(final_norm - 1.0) < tol)) {
         std::fprintf(stderr, "qsim (%s): FAILED norm %.17g\n", storage_mode_name(mode), final_norm);

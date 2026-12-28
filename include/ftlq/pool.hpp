@@ -20,6 +20,42 @@ inline std::vector<int> affinity_cpus() {
     return v;
 }
 
+inline std::vector<int> parse_node_cpulist(int node) {
+    std::vector<int> out;
+    char path[128];
+    std::snprintf(path, sizeof path, "/sys/devices/system/node/node%d/cpulist", node);
+    FILE* f = std::fopen(path, "r");
+    if (!f) return out;
+    char buf[512];
+    if (std::fgets(buf, sizeof buf, f)) {
+        const char* p = buf;
+        while (*p && *p != '\n') {
+            int a = 0, b = 0;
+            char* e = nullptr;
+            a = int(std::strtol(p, &e, 10));
+            b = a;
+            if (*e == '-') b = int(std::strtol(e + 1, &e, 10));
+            for (int c = a; c <= b; ++c) out.push_back(c);
+            p = (*e == ',') ? (e + 1) : e;
+        }
+    }
+    std::fclose(f);
+    return out;
+}
+
+// Returns [Socket 0 CPUs ... | Socket 1 CPUs ...] (balanced pairs for --numa-split!)
+inline std::vector<int> dual_socket_cpus() {
+    auto n0 = parse_node_cpulist(0);
+    auto n1 = parse_node_cpulist(1);
+    if (n0.empty() || n1.empty()) return affinity_cpus();
+    size_t half = std::min(n0.size(), n1.size());
+    std::vector<int> out;
+    out.reserve(2 * half);
+    for (size_t i = 0; i < half; ++i) out.push_back(n0[i]);
+    for (size_t i = 0; i < half; ++i) out.push_back(n1[i]);
+    return out;
+}
+
 struct alignas(64) Pool {
     int n = 0;
     std::vector<std::thread> th;

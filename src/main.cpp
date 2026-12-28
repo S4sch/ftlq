@@ -21,6 +21,7 @@ static void usage() {
         "       --bfp32  (8.125 B/amp, fp64 L2, 35q=260GiB, ~13-digit P1)   --bfp24  (6.125 B/amp, fp64 L2, 36q=392GiB, ~10-digit P1)\n"
         "       --bfp16  (4.125 B/amp, fp32 L2, 36q=264GiB, max speed)      --adp    (FTL-ADP dynamic ZERO/CONST/BFP16/HI32)\n"
         "       --float  (fp32 storage+compute, compensated fp64 reduction) --rho01  (zero-copy 4x4 reduced density matrix on q0,q1)\n"
+        "       --numa-split (dual-socket top-qubit NUMA sharding across Node 0 + Node 1, 128T -> 35q fp64 / 36q bfp32 / 37q bfp16!)\n"
         "tuning options:\n"
         "       --threads T  --repeats R  --dump PATH  --block K  --low B  --adp-budget F  --adp-thresh T\n"
         "       --no-fuse  --no-prefix  --no-sparse  --no-nonlocal-diag  --no-reorder  --stream  --no-pin  --no-run\n"
@@ -54,6 +55,7 @@ int main(int argc, char** argv) {
         else if (a == "--adp")   { opt.single = false; opt.storage_mode = 5; }
         else if (a == "--exact") { opt.single = false; opt.storage_mode = 6; }
         else if (a == "--rho01") opt.rho01 = true;
+        else if (a == "--numa-split") opt.numa_split = true;
         else if (a == "--adp-budget") opt.adp_budget = parse_real(next(), "--adp-budget");
         else if (a == "--adp-thresh") opt.adp_thresh = parse_real(next(), "--adp-thresh");
         else if (a == "--repeats") opt.repeats = int(parse_int(next(), 1, 1000, "--repeats"));

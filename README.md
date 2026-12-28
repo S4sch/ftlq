@@ -16,8 +16,9 @@ FTLQ solves all four cleanly in one modular C++23 + Python framework:
 
 | Innovation | What It Does | Verified Result |
 |---|---|---|
-| **Exact Algebraic Ring (`--exact`)** | Stores Clifford+T+Toffoli amplitudes as exact 128-bit integer tuples `(c0,c1,c2,c3) / 2^k` in $\mathbb{Z}[\omega_8, \frac{1}{2}]$ — **zero floats!** | `H^1000 + T^800`: **`0.000e+00`** error (Aer `fp64` drifts `3.06e-14`); 40q GHZ+CCX+T in **`7 µs`** |
+| **Exact Algebraic Ring (`--exact`)** | Hybrid sparse (up to 62q) + **AVX-512 64-thread dense** `Z[w8, 1/2]` (`__int128` / `int64` SoA) — **zero floats!** | `H^1000 + T^800`: **`0.000e+00`** error (Aer drifts `3.06e-14`); `16q` dense in **`2.40 ms`**, `20q` dense (`1M` amps) in **`34.96 ms`**, `40q` GHZ+CCX+T in **`7 µs`** |
 | **FTL-RAM 64-Amp Tiles (`--bfp32/24/16`)** | Shares 1 `fp64` scale per 64 amplitudes in DRAM; computes all gates at full precision inside L2 cache + EVEX `vmovntdq` Pass-0 stores | **36q on 1 socket (`392 GiB` in `--bfp24`, 10-digit `P1`)**; live **35q (`132 GiB` `--bfp16`) in `35.0 s`** |
+| **Dual-Socket NUMA-Split (`--numa-split`)** | Top-qubit `SYS_mbind` sharding (`Node 0 = q_{n-1}=0`, `Node 1 = q_{n-1}=1`, 128 threads) — near-zero UPI traffic! | **32q `--bfp32` (13-digit `P1`) in `4.02 s`** (`12.3×` faster than Aer!); **LIVE 36-QUBIT (`68.7B` amps, `264 GiB`) in `72.80 s`** (`8.2 s` per warm pass!) |
 | **FTL-ADP Dynamic Precision (`--adp`)** | Per-tile `ZERO` (`0 B`) / `CONST` (`16 B` exact `fp64`) / `BFP16` / `HI32` (`BFP32` auto-escalation) | **`84,000×`** better `P1` than `bfp16` on structured/peaked states while skipping `99.91%` of zero tiles |
 | **FTLC AOT Circuit Specializer** | Pre-solves pass schedule & L1 tile fusion, emits custom C++23 AVX-512 code, compiles via FTLC in **`0.11 s`** | **32q variational ring in `1.72 s` (`bfp16`) / `3.45 s` (`bfp24`)**; **32q driven bath in `4.03 s`** (**`12.3×` faster than Aer!**) |
 | **Zero-Copy $\rho_{01}$ + `fp64`-Promoted Reduction** | Computes 4×4 reduced density matrices in-place (`--rho01`) with zero second statevector; promotes `float` reductions to AVX-512 `double` | Fixes Aer #718 & #2535: `8.88e-16` vs Aer $\rho_{01}$, **`1.33e-15`** finite-bath trace distance error |
@@ -45,6 +46,12 @@ qrun ./build/ftlq spec-driven 32 /tmp/s32 --bfp16 --repeats 2   # 0.11 s FTLC AO
 
 # Live 35-qubit dense (34.36B amplitudes, 132 GiB) on 1 socket
 qrun ./build/ftlq driven 35 --bfp16 --min-free-gib 100
+
+# Live 36-qubit dense (68.7B amplitudes, 264 GiB) across BOTH sockets (--numa-split, 128T)
+./build/ftlq driven 36 --bfp16 --numa-split --min-free-gib 150
+
+# Dual-socket 32-qubit 13-digit --bfp32 in ~4.0 s!
+./build/ftlq driven 32 --bfp32 --numa-split --repeats 2
 
 # Zero-copy 4x4 reduced density matrix rho(0,1)
 qrun ./build/ftlq qasm my_circuit.qasm --bfp24 --rho01

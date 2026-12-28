@@ -7,6 +7,8 @@
 #include <immintrin.h>
 #endif
 #include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 #ifndef MAP_HUGE_SHIFT
 #define MAP_HUGE_SHIFT 26
@@ -31,13 +33,7 @@ template <> struct Simd<double> {
     static inline V set1(double x) { return _mm512_set1_pd(x); }
     static inline V load(const double* p) { return _mm512_load_pd(p); }
     static inline void store(double* p, V v) { _mm512_store_pd(p, v); }
-    static inline void stream(double* p, V v) {
-#if defined(__FTLC__)
-        _mm512_store_pd(p, v);
-#else
-        _mm512_stream_pd(p, v);
-#endif
-    }
+    static inline void stream(double* p, V v) { _mm512_stream_pd(p, v); }
     static inline V add(V a, V b) { return _mm512_add_pd(a, b); }
     static inline V sub(V a, V b) { return _mm512_sub_pd(a, b); }
     static inline V mul(V a, V b) { return _mm512_mul_pd(a, b); }
@@ -65,13 +61,7 @@ template <> struct Simd<float> {
     static inline V set1(float x) { return _mm512_set1_ps(x); }
     static inline V load(const float* p) { return _mm512_load_ps(p); }
     static inline void store(float* p, V v) { _mm512_store_ps(p, v); }
-    static inline void stream(float* p, V v) {
-#if defined(__FTLC__)
-        _mm512_store_ps(p, v);
-#else
-        _mm512_stream_ps(p, v);
-#endif
-    }
+    static inline void stream(float* p, V v) { _mm512_stream_ps(p, v); }
     static inline V add(V a, V b) { return _mm512_add_ps(a, b); }
     static inline V sub(V a, V b) { return _mm512_sub_ps(a, b); }
     static inline V mul(V a, V b) { return _mm512_mul_ps(a, b); }
@@ -132,26 +122,40 @@ inline void aosoa_scatter_run(R* __restrict g, u64 amp_off, size_t RL, const R* 
     }
 }
 
-inline void* alloc_state(size_t bytes, size_t& out_page_bytes, bool& used_hugetlb, size_t& mapped_bytes) {
+inline void* alloc_state_numa(size_t bytes, int numa_node, size_t& out_page_bytes, bool& used_hugetlb, size_t& mapped_bytes) {
     used_hugetlb = false;
     mapped_bytes = bytes;
     out_page_bytes = 2 * 1024 * 1024;
-    if (bytes >= (size_t(1) << 30)) {
-        size_t sz1g = ((bytes + (size_t(1) << 30) - 1) >> 30) << 30;
-        void* p = mmap(nullptr, sz1g, PROT_READ | PROT_WRITE,
-                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_HUGE_1GB, -1, 0);
-        if (p != MAP_FAILED) { out_page_bytes = size_t(1) << 30; used_hugetlb = true; mapped_bytes = sz1g; return p; }
+    void* p = MAP_FAILED;
+    if (numa_node < 0) {
+        if (bytes >= (size_t(1) << 30)) {
+            size_t sz1g = ((bytes + (size_t(1) << 30) - 1) >> 30) << 30;
+            p = mmap(nullptr, sz1g, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_HUGE_1GB, -1, 0);
+            if (p != MAP_FAILED) { out_page_bytes = size_t(1) << 30; used_hugetlb = true; mapped_bytes = sz1g; return p; }
+        }
+        if (bytes >= (2u << 20)) {
+            size_t sz2m = ((bytes + (2u << 20) - 1) >> 21) << 21;
+            p = mmap(nullptr, sz2m, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_HUGE_2MB, -1, 0);
+            if (p != MAP_FAILED) { out_page_bytes = 2u << 20; used_hugetlb = true; mapped_bytes = sz2m; return p; }
+        }
     }
-    if (bytes >= (2u << 20)) {
-        size_t sz2m = ((bytes + (2u << 20) - 1) >> 21) << 21;
-        void* p = mmap(nullptr, sz2m, PROT_READ | PROT_WRITE,
-                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_HUGE_2MB, -1, 0);
-        if (p != MAP_FAILED) { out_page_bytes = 2u << 20; used_hugetlb = true; mapped_bytes = sz2m; return p; }
-    }
-    void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (p == MAP_FAILED) die("mmap of state failed");
+    if (numa_node >= 0 && numa_node < 64) {
+#if defined(SYS_mbind)
+        unsigned long nodemask = 1UL << numa_node;
+        // MPOL_BIND = 2
+        (void)syscall(SYS_mbind, p, bytes, 2, &nodemask, 64, 0);
+#endif
+    }
     madvise(p, bytes, MADV_HUGEPAGE);
     return p;
+}
+
+inline void* alloc_state(size_t bytes, size_t& out_page_bytes, bool& used_hugetlb, size_t& mapped_bytes) {
+    return alloc_state_numa(bytes, -1, out_page_bytes, used_hugetlb, mapped_bytes);
 }
 
 } // namespace qsim
