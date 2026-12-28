@@ -1,0 +1,9 @@
+build/
+*.o
+*.bin
+*.spec
+*.gen.cpp
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/

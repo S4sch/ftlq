@@ -1,0 +1,32 @@
+# Exact Algebraic Clifford+T Backend (`Z[1/sqrt(2), i]`)
+
+## Why Standard Floating-Point Drifts on Quantum Circuits
+
+In everyday binary floating-point (`fp32`/`fp64`), even `0.1` cannot be stored finitely (`0.10000000149...`).
+In quantum computing, the single most common number is **`1 / sqrt(2)`** (`0.70710678118654757...`) from the Hadamard gate `H`, and **`exp(i * pi / 4) = (1 + i) / sqrt(2)`** from the `T` gate.
+
+- **Why `1 / sqrt(2)`?** By the Born rule, probabilities equal `|amplitude|^2`. For an equal 50%/50% split of `|0>` and `|1>`, we need `|a|^2 + |a|^2 = 1`, so `|a| = sqrt(1/2) = 1 / sqrt(2)`.
+- Because `1 / sqrt(2)` is irrational, IEEE `fp64` rounds it at bit 53: `(0.70710678118654757)^2 = 0.50000000000000011`. Over hundreds or thousands of `H` and `T` gates, floating-point rounding drift accumulates.
+
+## How FTLQ's Exact Algebraic Ring Eliminates Drift Completely
+
+Every amplitude reachable by any universal **Clifford + T + Toffoli** circuit (`X, Y, Z, H, S, Sdg, T, Tdg, SX, CX, CY, CZ, SWAP, CCX`) lives in the dyadic cyclotomic ring `Z[w8, 1/2]`, where `w = exp(i * pi / 4) = (1 + i) / sqrt(2)` and `w^4 = -1`.
+
+Every amplitude is stored **with zero approximation** as 4 exact 128-bit signed integers `(c0, c1, c2, c3)` and a shared power-of-2 shift `k`:
+
+```
+alpha = (c0 + c1*w + c2*w^2 + c3*w^3) / 2^k
+```
+
+### Exact Gate Rules (Zero Floats!)
+| Gate | Exact Action on `(c0, c1, c2, c3)` | Shift `k` |
+|---|---|---|
+| `X, CX, SWAP, CCX` | Pure index bit-flip / swap | unchanged |
+| `Z, CZ` | `(-c0, -c1, -c2, -c3)` | unchanged |
+| `S` (`* i = w^2`) | `(-c2, -c3, c0, c1)` | unchanged |
+| `Sdg` (`* -i`) | `(c2, c3, -c0, -c1)` | unchanged |
+| `T` (`* w`) | `(-c3, c0, c1, c2)` (1-element cyclic shift!) | unchanged |
+| `Tdg` (`* -w^3`) | `(c1, c2, c3, -c0)` | unchanged |
+| `H` (`* 1/sqrt(2)`) | Since `sqrt(2) = w - w^3`, `z*sqrt(2) = (c1-c3, c0+c2, c1+c3, c2-c0)` | `k += 1`, then auto-normalize! |
+
+After every `H` or `SX`, FTLQ computes the bitwise OR of all active coefficients and right-shifts away common powers of 2, decrementing `k`. As a result, `H * H` returns bit-exact `1` (`k = 0`), `T^8` returns bit-exact `1`, and even `H^1000` + `T^800` has **0.00000000000000000000 error** and exact algebraic probabilities like `"1 / 2^1"` or `"(2 + 1*sqrt(2)) / 2^2"`.
