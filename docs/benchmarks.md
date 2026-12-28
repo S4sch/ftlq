@@ -4,6 +4,7 @@ All benchmarks below were executed on **Socket 1 alone** (`CPUs 32-63, 96-127`, 
 
 ## 1. Compiler Build Speed (All 9 C++23 Modules, `-O3 -march=icelake-server`)
 - **Patched FTLC 0.5.3 (+ EVEX `vmovntdq` fix, `rysana-os/ftlc#930`):** **`0.164 s`**
+- **Clang 20.1 (`-O3`):** `22.471 s` (**137× slower**)
 - **GCC 14.2 (`-O3`):** `25.917 s` (**158× slower**)
 
 ## 2. Exact Algebraic Ring (`--exact`, `Z[1/sqrt(2), i]`) vs Qiskit Aer (`fp64`)
